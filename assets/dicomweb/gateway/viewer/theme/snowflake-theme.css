@@ -1,0 +1,80 @@
+/* Snow DICOM theme for OHIF 3.13. Visual only: colors, type, radius, focus.
+   Loaded last from index.html; legacy Tailwind colors are swapped at build
+   time by tools/stage_viewer.py (viewer/theme/palette.json).
+   The image viewport background stays #000 on purpose (diagnostic reading). */
+
+html:root, html .dark {
+  --background: 222 48% 5%;
+  --foreground: 210 40% 96%;
+  --card: 216 50% 9%;
+  --card-foreground: 210 40% 96%;
+  --popover: 214 52% 11%;
+  --popover-foreground: 210 40% 96%;
+  --primary: 196 80% 54%;            /* Snowflake blue #29B5E8 */
+  --primary-foreground: 222 48% 6%;
+  --secondary: 214 45% 18%;
+  --secondary-foreground: 199 60% 86%;
+  --muted: 216 40% 12%;
+  --muted-foreground: 205 22% 66%;
+  --accent: 205 55% 20%;
+  --accent-foreground: 210 40% 96%;
+  --border: 210 35% 17%;
+  --input: 210 40% 22%;
+  --ring: 196 80% 54%;
+  --highlight: 187 58% 65%;          /* star blue #71D3DC */
+  --neutral: 210 20% 62%;
+  --neutral-light: 199 55% 82%;
+  --neutral-dark: 214 30% 20%;
+  --radius: 0.75rem;
+  --snow-glow: 0 0 0 1px hsl(196 80% 54% / .35), 0 8px 24px -8px hsl(196 80% 54% / .35);
+}
+
+html body {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, hsl(196 80% 54% / .10), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, hsl(187 58% 65% / .07), transparent 60%),
+    hsl(222 48% 5%);
+}
+
+/* A thin aurora line across the top of every screen. Decorative only. */
+html body::before {
+  content: "";
+  position: fixed; inset: 0 0 auto 0; height: 2px; z-index: 9999;
+  pointer-events: none;
+  background: linear-gradient(90deg, #11567F, #29B5E8 35%, #71D3DC 65%, #11567F);
+  opacity: .9;
+}
+
+::selection { background: hsl(196 80% 54% / .35); color: #fff; }
+
+/* Thin, quiet scrollbars. */
+* { scrollbar-width: thin; scrollbar-color: hsl(210 35% 26%) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: hsl(210 35% 24%); border-radius: 8px; }
+*::-webkit-scrollbar-thumb:hover { background: hsl(196 60% 40%); }
+
+/* Visible keyboard focus, in brand color. */
+:focus-visible { outline: 2px solid #29B5E8 !important; outline-offset: 2px; border-radius: 6px; }
+
+/* Study list: softer table, row hover. */
+html body table { border-collapse: separate; border-spacing: 0; }
+html body tbody tr { transition: background-color .15s ease; }
+html body tbody tr:hover { background-color: hsl(196 80% 54% / .08) !important; }
+html body thead th { letter-spacing: .02em; text-transform: none; }
+
+/* Buttons and inputs: rounder, smoother. */
+html body button { transition: background-color .15s ease, box-shadow .15s ease, color .15s ease; }
+html body input, html body select { border-radius: 8px; }
+
+/* Snow DICOM header mark (whiteLabeling, see app-config.js). */
+.snow-brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; opacity: 1 !important; }
+.snow-brand img { width: 24px; height: 24px; filter: drop-shadow(0 0 6px rgb(41 181 232 / .55)); }
+.snow-brand b { font-weight: 650; font-size: 15px; letter-spacing: .01em; color: #E8F6FD !important; }
+.snow-brand b span { color: #29B5E8 !important; }
+.snow-brand small { display: block; font-size: 10.5px; color: hsl(205 22% 62%); letter-spacing: .06em; text-transform: uppercase; margin-top: 1px; }
+
+/* Numbers that should line up (counts, UIDs) keep tabular figures. */
+html body td:last-child, html body .tabular { font-variant-numeric: tabular-nums; }

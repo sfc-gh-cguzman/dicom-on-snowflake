@@ -1,0 +1,93 @@
+-- =============================================================================
+-- 06b_FRAME_READER: frame bytes through SQL, for SAR serverless
+--
+-- Serverless apps have no stage volume, so the gateway cannot os.pread
+-- {{ cfg.pread_stage }}. Instead it calls SNOWDICOM_READ_FRAMES under CALLER'S
+-- RIGHTS. Authorization is a property of the SQL, not the app:
+--
+--   * The file path is never an argument. It comes from the DICOM_INSTANCE row
+--     for the requested SOP UID, and that row is filtered by
+--     STUDY_SCOPE_POLICY before the reader ever sees it. A caller who cannot
+--     see the instance gets zero rows, which the gateway maps to 404.
+--   * Callers get USAGE on SNOWDICOM_READ_FRAMES only. No READ on the stage and no
+--     USAGE on the inner reader, so there is no path to a raw file that skips
+--     the row access policy.
+--
+-- PAYLOAD is BINARY, so each range must fit one BINARY value. The gateway
+-- splits ranges at 8 MiB (frame_reader.MAX_RANGE_BYTES).
+-- =============================================================================
+-- The functions may live outside the catalog schema (a SAR app's own
+-- database). They always read the catalog in {{ '{{ db }}.{{ schema }}' }}.
+{%- set fn = cfg.get('frame_reader_db', db) ~ '.' ~ cfg.get('frame_reader_schema', schema) %}
+
+CREATE OR REPLACE FUNCTION {{ fn }}.SNOWDICOM_READ_RANGES_INNER(URL VARCHAR, RANGES ARRAY)
+RETURNS TABLE (IDX NUMBER, PAYLOAD BINARY)
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python')
+HANDLER = 'Reader'
+COMMENT = 'Snow DICOM: positioned reads of one staged file. Never granted to callers; reached only through SNOWDICOM_READ_FRAMES.'
+AS
+$$
+from snowflake.snowpark.files import SnowflakeFile
+
+
+class Reader:
+    def process(self, url, ranges):
+        with SnowflakeFile.open(url, "rb") as f:
+            for i, r in enumerate(ranges or []):
+                f.seek(int(r[0]))
+                yield (i, f.read(int(r[1])))
+$$;
+
+CREATE OR REPLACE SECURE FUNCTION {{ fn }}.SNOWDICOM_READ_FRAMES(SOP_UID VARCHAR, RANGES ARRAY)
+RETURNS TABLE (IDX NUMBER, PAYLOAD BINARY)
+COMMENT = 'Snow DICOM: frame bytes for one instance, gated by STUDY_SCOPE_POLICY on DICOM_INSTANCE. RANGES is [[offset, length], ...].'
+AS
+$$
+    -- The LIMIT 1 subquery is load-bearing. Without it the planner applied the
+    -- Python UDTF to every DICOM_INSTANCE row before the SOP filter and the
+    -- call ran past 3 minutes; with it the filter runs first.
+    SELECT r.IDX, r.PAYLOAD
+    FROM (SELECT FILE_NAME
+          FROM {{ db }}.{{ schema }}.DICOM_INSTANCE
+          WHERE SOP_INSTANCE_UID = SOP_UID
+          LIMIT 1) i,
+         TABLE({{ fn }}.SNOWDICOM_READ_RANGES_INNER(
+             BUILD_SCOPED_FILE_URL(@{{ db }}.{{ schema }}.{{ cfg.pread_stage }}, i.FILE_NAME),
+             RANGES)) r
+$$;
+
+-- Series-level read, for warming the gateway's frame cache. One query per
+-- series instead of one per frame: each call pays ~4-5 s of Python UDTF
+-- startup (measured 2026-12-14 on SNOWDICOM_WH MEDIUM), so per-frame calls cannot
+-- keep up with a scrolling viewer. PLAN is {sop_uid: [[offset, length], ...]}.
+-- Same gate as SNOWDICOM_READ_FRAMES: paths come from policy-filtered rows only.
+CREATE OR REPLACE SECURE FUNCTION {{ fn }}.SNOWDICOM_READ_SERIES(SERIES_UID VARCHAR, PLAN OBJECT)
+RETURNS TABLE (SOP_INSTANCE_UID VARCHAR, IDX NUMBER, PAYLOAD BINARY)
+COMMENT = 'Snow DICOM: frame bytes for many instances of one series, gated by STUDY_SCOPE_POLICY on DICOM_INSTANCE.'
+AS
+$$
+    SELECT i.SOP_INSTANCE_UID, r.IDX, r.PAYLOAD
+    FROM (SELECT SOP_INSTANCE_UID, FILE_NAME
+          FROM {{ db }}.{{ schema }}.DICOM_INSTANCE
+          WHERE SERIES_INSTANCE_UID = SERIES_UID
+            AND PLAN[SOP_INSTANCE_UID] IS NOT NULL
+          -- Optimizer barrier, same reason as in SNOWDICOM_READ_FRAMES.
+          LIMIT 100000) i,
+         TABLE({{ fn }}.SNOWDICOM_READ_RANGES_INNER(
+             BUILD_SCOPED_FILE_URL(@{{ db }}.{{ schema }}.{{ cfg.pread_stage }}, i.FILE_NAME),
+             PLAN[i.SOP_INSTANCE_UID]::ARRAY)) r
+$$;
+
+-- Restricted caller's rights on SAR: the app owner role needs CALLER grants
+-- on these objects, or callers get "Unknown user-defined table function".
+GRANT CALLER USAGE ON DATABASE {{ cfg.get('frame_reader_db', db) }} TO ROLE {{ owner_role }};
+GRANT CALLER USAGE ON SCHEMA {{ fn }} TO ROLE {{ owner_role }};
+GRANT CALLER USAGE ON FUNCTION {{ fn }}.SNOWDICOM_READ_FRAMES(VARCHAR, ARRAY) TO ROLE {{ owner_role }};
+GRANT CALLER USAGE ON FUNCTION {{ fn }}.SNOWDICOM_READ_SERIES(VARCHAR, OBJECT) TO ROLE {{ owner_role }};
+
+{% for r in cfg.get('frame_reader_roles', []) %}
+GRANT USAGE ON FUNCTION {{ fn }}.SNOWDICOM_READ_FRAMES(VARCHAR, ARRAY) TO ROLE {{ r }};
+GRANT USAGE ON FUNCTION {{ fn }}.SNOWDICOM_READ_SERIES(VARCHAR, OBJECT) TO ROLE {{ r }};
+{% endfor %}

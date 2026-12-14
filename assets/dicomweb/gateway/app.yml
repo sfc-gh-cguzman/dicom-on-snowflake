@@ -1,0 +1,61 @@
+version: 2
+# Snow DICOM gateway on Snowflake App Runtime, serverless.
+# The app lives in SNOWDICOM_APP_DB.APP; it queries the catalog in SNOWDICOM_DB.IMAGING.
+# Project root is this directory. The SPCS path (Dockerfile + spec template) is
+# unchanged and still deployable; this manifest is the SAR target only.
+name: SNOWDICOM_DICOMWEB_APP
+database: SNOWDICOM_APP_DB
+schema: APP
+query_warehouse: SNOWDICOM_WH
+# Your account's build EAI: network egress to pypi.org, files.pythonhosted.org
+# and registry.npmjs.org. `snow app setup --dry-run` shows what resolves.
+build_eai: PYPI_ACCESS_EAI
+runtime: python
+compute_resource: SERVERLESS
+label: Snow DICOM
+description: QIDO-RS / WADO-RS over the Snow DICOM catalog, caller's rights.
+health_check: /healthz
+url_prefix: snow-dicom
+
+ignore:
+  - .venv
+  - __pycache__
+  - .pytest_cache
+  - .env*
+  - Dockerfile
+  - output
+  - node_modules
+  - viewer_dist
+
+environment_variables:
+  - {name: SNOWDICOM_DB, value: SNOWDICOM_DB}
+  - {name: SNOWDICOM_SCHEMA, value: IMAGING}
+  - {name: SNOWDICOM_WAREHOUSE, value: SNOWDICOM_WH}
+  # Serverless hands the app the caller token whole; SPCS needs it joined to
+  # the container token. See auth.caller_session.
+  - {name: SNOWDICOM_CALLER_TOKEN_MODE, value: alone}
+  # Reuse a caller's connection for 60 s, keyed by the caller TOKEN (same as
+  # SPCS). Chosen by Carlos 2026-12-14 for scroll latency over the SAR
+  # one-connection-per-request guidance. Policies still evaluate per query.
+  - {name: SNOWDICOM_SESSION_TTL, value: 60}
+  # Per-caller (token, series) visibility from one policy-filtered query,
+  # reused 30 s. Revocation can take up to 30 s to apply. dicomweb._caller_may_see.
+  - {name: SNOWDICOM_AUTHZ_TTL, value: 30}
+  # No stage volume on serverless: frames come from SNOWDICOM_READ_FRAMES.
+  - {name: SNOWDICOM_FRAME_READER, value: sql}
+  - {name: SNOWDICOM_FRAME_FUNCTION, value: SNOWDICOM_APP_DB.APP.SNOWDICOM_READ_FRAMES}
+  # One query per series warms an in-process cache (frame_reader.py).
+  - {name: SNOWDICOM_SERIES_FUNCTION, value: SNOWDICOM_APP_DB.APP.SNOWDICOM_READ_SERIES}
+  - {name: SNOWDICOM_FRAME_CACHE_MB, value: 512}
+
+install:
+  commands:
+    - ["npm", "--prefix", "viewer", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    - ["uv", "venv", ".venv"]
+    - ["uv", "pip", "install", "--python", ".venv", "-r", "requirements.txt"]
+build:
+  commands:
+    - [".venv/bin/python", "tools/stage_viewer.py"]
+    - ["rm", "-rf", "viewer/node_modules"]
+run:
+  command: ['.venv/bin/python -m uvicorn snowdicom.app:app --host 0.0.0.0 --port "${PORT:-8080}" --workers 1 --timeout-keep-alive 75']
