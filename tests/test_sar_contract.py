@@ -63,3 +63,18 @@ def test_session_ttl_is_bounded():
 def test_authz_ttl_is_bounded():
     ttl = float(ENV.get("SNOWDICOM_AUTHZ_TTL", "0"))
     assert 0 <= ttl <= 60, "cached authorization must expire within 60 s"
+
+
+def test_tile_metadata_and_icon():
+    # v2 applies the manifest declaratively: a field left out is cleared on the
+    # service at the next deploy, so the Snowsight tile loses its image/label.
+    for key in ("label", "description", "icon"):
+        assert MANIFEST.get(key), f"app.yml must set {key}"
+    icon = GATEWAY / MANIFEST["icon"]
+    assert icon.is_file(), f"{icon} missing"
+    svg = icon.read_text()
+    assert svg.lstrip().startswith("<svg"), "icon must start with <svg"
+    # A bounding-box gradient on a straight vertical stroke has zero width and
+    # renders nothing; the snowflake's stems disappeared that way.
+    if "linearGradient" in svg:
+        assert 'gradientUnits="userSpaceOnUse"' in svg

@@ -1,8 +1,8 @@
 version: 2
 # Snow DICOM gateway on Snowflake App Runtime, serverless.
 # The app lives in SNOWDICOM_APP_DB.APP; it queries the catalog in SNOWDICOM_DB.IMAGING.
-# Project root is this directory. The SPCS path (Dockerfile + spec template) is
-# unchanged and still deployable; this manifest is the SAR target only.
+# Project root is this directory. This manifest is the SAR (default) target; the
+# SPCS alternate path (Dockerfile + spec template) is in skills/dicomweb-deploy.
 name: SNOWDICOM_DICOMWEB_APP
 database: SNOWDICOM_APP_DB
 schema: APP
@@ -13,7 +13,10 @@ build_eai: PYPI_ACCESS_EAI
 runtime: python
 compute_resource: SERVERLESS
 label: Snow DICOM
-description: QIDO-RS / WADO-RS over the Snow DICOM catalog, caller's rights.
+description: Medical imaging viewer (OHIF over DICOMweb) on a governed DICOM catalog. Every query runs as the signed-in user.
+# Tile image in Snowsight. v2 applies the manifest declaratively, so leaving this
+# out clears the icon on the next deploy.
+icon: icon.svg
 health_check: /healthz
 url_prefix: snow-dicom
 

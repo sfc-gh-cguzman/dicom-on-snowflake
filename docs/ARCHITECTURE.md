@@ -10,8 +10,13 @@ Data model is in [DATA_MODEL.md](DATA_MODEL.md).
 Deployed surface, counted from `INFORMATION_SCHEMA`: **26 tables** (22 by design
 in `IMAGING`, 1 in `BENCH`, plus 3 scratch tables that are residue -- see
 DATA_MODEL section 6), **28 views** (20 + 8), **15 procedures** (13 + 2),
-**5 functions**, 5 stages, 3 tasks, 1 SPCS service with 3 containers, 2 compute
-pools, 10 policy attachments.
+**5 functions**, 5 stages, 3 tasks, 10 policy attachments, plus one serving path:
+
+- **SAR serverless (default):** 1 application service and 3 frame-reader functions
+  in `SNOWDICOM_APP_DB.APP`, no serving compute pool.
+- **SPCS (alternate):** 1 container service with 3 containers on a CPU pool.
+
+The GPU pool for segmentation is the same on both.
 
 ---
 
@@ -28,7 +33,7 @@ flowchart LR
 
     subgraph SF["Snowflake account boundary - nothing egresses at runtime"]
         direction TB
-        SPCS["SERVING PLANE<br/>SNOWDICOM_DICOMWEB_SVC<br/>router + gateway + prefetch<br/>pixel bytes never pass through a warehouse"]
+        SPCS["SERVING PLANE<br/>SAR app SNOWDICOM_DICOMWEB_APP, serverless<br/>or SPCS service SNOWDICOM_DICOMWEB_SVC<br/>OHIF + DICOMweb, one origin"]
         WH["CATALOG PLANE<br/>SNOWDICOM_WH MEDIUM Gen2<br/>header-only extract UDTF"]
         TBL[("SNOWDICOM_DB.IMAGING<br/>catalog, manifest, frame plane<br/>29,837 instances")]
         V3D["INFERENCE PLANE<br/>Vista3D on GPU pool<br/>suspended when idle"]
@@ -54,10 +59,17 @@ flowchart LR
     class TBL db
 ```
 
-**The load-bearing property:** pixel bytes never pass through a warehouse.
-Frames are a positioned read against a mounted stage volume. The warehouse is in
-the path for catalog queries and for the one caller's-rights query that
-authorizes each frame request.
+**The load-bearing property:** there is no path to pixel bytes that skips the
+row access policy. How the bytes move differs by serving path:
+
+- **SAR (default):** there is no stage volume. Frames come from the secure SQL
+  UDTF `SNOWDICOM_READ_FRAMES`, which takes the file path from the
+  policy-filtered `DICOM_INSTANCE` row, never from the caller. The bytes do
+  pass through the query warehouse.
+- **SPCS (alternate):** frames are a positioned read against a mounted stage
+  volume, so pixel bytes never pass through a warehouse. The warehouse is in the
+  path for catalog queries and for the caller's-rights query that authorizes
+  each frame request.
 
 ---
 
@@ -152,13 +164,63 @@ flowchart LR
     class ERR bad
 ```
 
-SPCS stage volumes mount **internal stages only**, so the external stage the
+On the SPCS path, stage volumes mount **internal stages only**, so the external stage the
 catalog is built from cannot be mounted. Both must be populated. `DIRECTORY()`
 is stale after an out-of-band upload, hence the mandatory `REFRESH`.
 
 ---
 
 ## 4. Read path: how a frame is served
+
+### 4.1 SAR serverless (default)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser / OHIF
+    participant A as SAR app - FastAPI (OHIF + DICOMweb)
+    participant C as authz cache - per caller, 30 s
+    participant F as frame cache - LRU, bytes-bounded
+    participant S as Snowflake SQL, as THE CALLER
+    participant U as SNOWDICOM_READ_FRAMES / _SERIES (secure UDTF)
+
+    B->>A: GET /dicom-web/studies
+    Note over A: Sf-Context-Current-User-Token<br/>is the whole caller token on serverless
+    A->>S: QIDO query as the caller
+    Note over S: row access + masking policies<br/>evaluated for that human
+    S-->>A: DICOM JSON
+    A-->>B: application/dicom+json
+
+    B->>A: GET .../series/{uid}/metadata
+    A-->>B: metadata
+    A--)U: background: warm the whole series in one query
+
+    B->>A: GET .../frames/1
+    A->>C: may this caller see this series?
+    alt no entry, or older than SNOWDICOM_AUTHZ_TTL
+        A->>S: visible_instances - one policy-filtered query per series
+        S-->>C: SOP UIDs this caller can see
+    end
+    alt instance not visible
+        A-->>B: 404
+    else visible and in frame cache
+        F-->>A: bytes
+        A-->>B: multipart/related, X-SnowDICOM-Served-From: sql-cache
+    else visible, not cached yet
+        A->>U: read this instance's ranges
+        Note over U: file path comes from the<br/>policy-filtered DICOM_INSTANCE row
+        U-->>A: bytes
+        A-->>B: multipart/related, X-SnowDICOM-Served-From: sql
+    end
+```
+
+The frame cache is shared, so a cache hit never authorizes on its own: the
+authorization check runs first, per caller. Authorization is cached for up to
+`SNOWDICOM_AUTHZ_TTL` seconds (30 by default), keyed by caller token and series,
+so revoking a user's scope takes effect within that window. On SPCS it takes
+effect on the next request.
+
+### 4.2 SPCS (alternate)
 
 ```mermaid
 sequenceDiagram
@@ -197,7 +259,7 @@ sequenceDiagram
     alt hotring miss
         G->>V: os.pread, frame list coalesced to one span
     end
-    G-->>B: multipart/related, X-Snow DICOM-Served-From
+    G-->>B: multipart/related, X-SnowDICOM-Served-From
 ```
 
 **Offsets are never the authorization token.** They are only ever produced as a
@@ -218,6 +280,55 @@ and "excluded as unservable".
 ---
 
 ## 5. Deployment topology
+
+### 5.1 SAR serverless (default)
+
+```mermaid
+flowchart TB
+    subgraph ACC["Account level"]
+        direction LR
+        WH["SNOWDICOM_WH<br/>query warehouse for the app<br/>and the frame reader"]
+        P2["SNOWDICOM_GPU_POOL<br/>GPU_NV_S<br/>INITIALLY_SUSPENDED"]
+        EAI["Build EAI<br/>PyPI + npm, build time only"]
+    end
+
+    subgraph APPDB["SNOWDICOM_APP_DB.APP"]
+        direction LR
+        APP["SNOWDICOM_DICOMWEB_APP<br/>APPLICATION SERVICE, SERVERLESS<br/>OHIF + FastAPI, scales to zero"]
+        FR["SNOWDICOM_READ_FRAMES<br/>SNOWDICOM_READ_SERIES<br/>secure SQL UDTFs"]
+        IN["SNOWDICOM_READ_RANGES_INNER<br/>Python UDTF, granted to no one"]
+    end
+
+    subgraph DB["SNOWDICOM_DB.IMAGING"]
+        direction LR
+        CAT[("DICOM_INSTANCE + policies")]
+        PST["SNOWDICOM_PREAD_STG<br/>internal stage"]
+    end
+
+    EAI -.->|"snow app deploy only"| APP
+    APP -->|"caller's rights"| CAT
+    APP -->|"caller's rights"| FR
+    FR --> IN
+    FR -->|"path from policy-filtered row"| CAT
+    IN -->|"SnowflakeFile seek + read"| PST
+    WH --- APP
+    P2 --> JOB["Vista3D batch job"]
+
+    classDef susp fill:#eef7ee,stroke:#34a853,color:#1e4620
+    class P2,JOB susp
+```
+
+- Restricted caller's rights: the app owner role holds `CALLER USAGE` on the app
+  database, schema and both secure UDTFs (06B). Without them the caller's query
+  fails with `Unknown user-defined table function`.
+- Callers get `USAGE` on the app and on the two wrappers only: no `READ` on the
+  stage and no access to the inner reader.
+- `DESCRIBE APPLICATION SERVICE` shows `external_access_integrations = []`. The
+  build EAI is used by the builder, not attached to the running app.
+- Label, description and the tile image (`icon.svg`) are fields in `app.yml` v2,
+  which is applied declaratively.
+
+### 5.2 SPCS (alternate)
 
 ```mermaid
 flowchart TB

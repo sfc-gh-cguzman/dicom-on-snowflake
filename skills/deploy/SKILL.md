@@ -5,7 +5,8 @@ description: Deploy Snow DICOM Phase 1 (account, core, pipeline, bench, validate
 
 # Deploy Snow DICOM — Phase 1
 
-Ingest, frame plane, and cost receipts. Does **not** deploy the DICOMweb service,
+Ingest, frame plane, and cost receipts. Does **not** deploy the viewer (use
+`dicomweb-deploy`: SAR serverless by default, SPCS as the alternate),
 segmentation, or de-identification — those are later phases gated on the Phase 1
 measurement.
 
@@ -40,7 +41,8 @@ Tell the user, in plain numbers, what the account phase will create:
 
 - 1 warehouse, size from `warehouse_size`, `INITIALLY_SUSPENDED`
 - 2 compute pools, both `INITIALLY_SUSPENDED` — **no nodes, no billing until a
-  service lands on them**
+  service lands on them**. The web pool is used only by the SPCS serving path;
+  the default SAR path is serverless
 - 1 image repository (storage only)
 - 1 network rule + 1 external access integration (no compute cost)
 

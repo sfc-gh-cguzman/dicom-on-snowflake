@@ -509,9 +509,9 @@ def wado_frames(
         headers={
             # Which tier served this. Makes the cold/warm ratio observable as a
             # metric shift rather than something a user has to report.
-            "X-Snow DICOM-Served-From": served_from
+            "X-SnowDICOM-Served-From": served_from
             or ("warm" if _is_warm(path) else "stage"),
-            "X-Snow DICOM-Frames": str(len(wanted)),
+            "X-SnowDICOM-Frames": str(len(wanted)),
             "Cache-Control": "private, max-age=86400, immutable",
         },
     )
@@ -611,7 +611,7 @@ def _wado_instance_sql(conn, loc: dict) -> StreamingResponse:
     return StreamingResponse(
         _stream(),
         media_type=f'multipart/related; type="application/dicom"; boundary={boundary}',
-        headers={"X-Snow DICOM-Served-From": "sql"},
+        headers={"X-SnowDICOM-Served-From": "sql"},
     )
 
 

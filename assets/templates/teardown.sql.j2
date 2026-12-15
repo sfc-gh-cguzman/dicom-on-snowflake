@@ -62,6 +62,10 @@ DECLARE
     gpu_pool   STRING DEFAULT '{{ cfg.gpu_pool }}';
     eai_name   STRING DEFAULT '{{ cfg.eai_name }}';
     svc_name   STRING DEFAULT '{{ cfg.dicomweb_service }}';
+    -- SAR serving path. The app database also holds the frame reader and the
+    -- app's artifact repository; DROP APPLICATION SERVICE leaves the package.
+    app_db     STRING DEFAULT '{{ cfg.get('frame_reader_db', db) }}';
+    app_name   STRING DEFAULT '{{ cfg.get('frame_reader_db', db) }}.{{ cfg.get('frame_reader_schema', schema) }}.{{ cfg.get('sar_app_name', 'SNOWDICOM_DICOMWEB_APP') }}';
     stmt       STRING;
 BEGIN
     IF (NOT confirmed) THEN
@@ -69,6 +73,7 @@ BEGIN
             || 'database ' || vx_db || ' (all tables, views, procedures, UDFs, '
             || 'stages, masking policies, tags, network rule); '
             || 'service ' || svc_name || '; '
+            || 'application service ' || app_name || ' and database ' || app_db || '; '
             || 'compute pools ' || web_pool || ' and ' || gpu_pool || '; '
             || 'external access integration ' || eai_name || '. '
             || 'KEPT unless opted in: warehouse ' || vx_wh
@@ -103,6 +108,20 @@ BEGIN
         EXECUTE IMMEDIATE :stmt;
     EXCEPTION WHEN OTHER THEN NULL;
     END;
+
+    -- 2b. SAR app, then its database (frame reader + artifact repository).
+    BEGIN
+        stmt := 'DROP APPLICATION SERVICE IF EXISTS ' || app_name;
+        EXECUTE IMMEDIATE :stmt;
+    EXCEPTION WHEN OTHER THEN NULL;
+    END;
+    IF (app_db <> vx_db) THEN
+        BEGIN
+            stmt := 'DROP DATABASE IF EXISTS ' || app_db;
+            EXECUTE IMMEDIATE :stmt;
+        EXCEPTION WHEN OTHER THEN NULL;
+        END;
+    END IF;
 
     -- 3. EAI before the database: it references the network rule that lives
     --    inside the schema, and dropping the database first orphans it.
@@ -188,11 +207,17 @@ SHOW DATABASES LIKE '{{ db }}';
 SELECT 'DATABASE', "name", 'present', 'RESIDUAL (storage billing)'
 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
+{% if cfg.get('frame_reader_db', db) != db %}
+SHOW DATABASES LIKE '{{ cfg.get('frame_reader_db', db) }}';
+SELECT 'DATABASE', "name", 'present', 'RESIDUAL (SAR app database: app, frame reader, artifact repository)'
+FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
+{% endif %}
+
 SHOW EXTERNAL ACCESS INTEGRATIONS LIKE '{{ cfg.eai_name }}';
 SELECT 'EAI', "name", "enabled"::STRING, 'RESIDUAL (no direct cost, but egress capability remains)'
 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
--- Empty output from all four = clean teardown, verified rather than assumed.
+-- Empty output from every section = clean teardown, verified rather than assumed.
 SELECT 'If every section above returned no rows, teardown is verified clean. '
     || 'Any row is a billable object that survived -- which is exactly what '
     || '`bundle destroy` does not tell you.' AS INTERPRETATION;

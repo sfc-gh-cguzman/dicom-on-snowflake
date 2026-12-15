@@ -57,7 +57,7 @@ def prefetch_hint(series_uid: str, paths: list[str]) -> None:
     it -- putting hints only on the queue means the sidecar starves and every
     read is served cold from the stage volume. That was the original bug here,
     and it was invisible from the outside: nothing errors, the viewer works,
-    and X-Snow DICOM-Served-From just reads "stage" forever.
+    and X-SnowDICOM-Served-From just reads "stage" forever.
 
     The shared channel is the memory volume both containers mount. The sidecar
     tails $HOTRING/_hints, so appending one path per line is the whole
@@ -194,7 +194,7 @@ def readyz():
 
     # Hint-queue depth. Not the transport -- $HOTRING/_hints is -- but it is the
     # cheapest available signal that the producer side is alive. Pair it with
-    # X-Snow DICOM-Served-From on a frame response: hints being produced while every
+    # X-SnowDICOM-Served-From on a frame response: hints being produced while every
     # response still reads "stage" is the sidecar-starvation failure.
     checks["prefetch_hints"] = {
         "state": "OK",

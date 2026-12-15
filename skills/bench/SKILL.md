@@ -155,6 +155,25 @@ narrower than "we store nothing," and it is defensible.
 
 ## Frame serving latency — including a result that argues against us
 
+### SAR serverless vs SPCS (current, 2026-12-14)
+
+Same series, same non-exempt role (`SNOWDICOM_RADIOLOGIST`), same client, both
+paths measured back to back:
+
+| Metric | SAR serverless | SPCS |
+|---|---|---|
+| Single frame, serial p50 | 0.95 s | 1.11 s |
+| 8 parallel requests | 5.7 frames/s | 6.4 frames/s |
+| Series metadata to first frame | 12.2 s | 6.0 s |
+
+Measure both the same way before comparing: old `FRAME_LATENCY_SAMPLE` rows can
+predate later authorization fixes. Split time with `QUERY_HISTORY` grouped by
+query text; on both paths the per-frame policy lookup cost more than the bytes.
+SAR's slower series open is the Python UDTF startup (~4.5 s per query), which
+the series warm-up pays once per series.
+
+### SPCS tiers (historical, 2026-08)
+
 This is the number a radiologist actually feels, so it belongs in any performance
 conversation. Measured over the real ingress, single-frame reads, cold-start outliers
 excluded:

@@ -15,8 +15,8 @@ server, no side database, and no separate metadata store to keep in sync.
 | Capability | Implementation |
 | --- | --- |
 | **Catalog** | DICOM header parsing in a vectorized Python UDTF, landing one row per SOP instance with the full DICOM JSON model retained as `VARIANT`. |
-| **Serving** | DICOMweb `QIDO-RS` / `WADO-RS` implemented in a container service, driven directly by SQL against the catalog. `STOW-RS` returns `501` by design. |
-| **Viewing** | OHIF 3.13.3, built at image build time, served from the same ingress as the API so the viewer and its data share an origin and an identity. |
+| **Serving** | DICOMweb `QIDO-RS` / `WADO-RS` in a FastAPI gateway on Snowflake App Runtime (serverless), driven directly by SQL against the catalog under caller's rights. An SPCS container service is the alternate deploy path. `STOW-RS` returns `501` by design. |
+| **Viewing** | OHIF 3.13.3 with a Snowflake theme, built by the app builder and served from the same URL as the API, so the viewer and its data share an origin and an identity. |
 | **Segmentation** | MONAI Vista3D on a GPU compute pool, writing per-organ volumes back into the catalog and emitting a standards-conformant DICOM-SEG. |
 | **Governance** | Masking, projection and row-access policies attached to catalog columns, so PHI posture is enforced by the database rather than by the application. |
 | **Cost** | A benchmark ledger that records credits consumed per ingest run and computes steady-state cost at zero users. |
@@ -85,8 +85,10 @@ assets/
   renderer/render.py         Jinja2 renderer (StrictUndefined) -> one SQL file per object
   templates/                 24 templates, the entire platform as SQL
   dicomweb/
-    gateway/                 DICOMweb implementation (Python)
-    router/                  nginx + OHIF build
+    gateway/                 DICOMweb gateway (Python) + OHIF viewer config
+      app.yml                SAR serverless manifest (default deploy target)
+      icon.svg               Snowsight tile image for the app
+    router/                  nginx + OHIF image (SPCS alternate path only)
   segmentation/              Vista3D model registration and inference entrypoint
 docs/
   ARCHITECTURE.md            End-to-end architecture, 9 diagrams
@@ -94,14 +96,14 @@ docs/
 skills/                      Six operational runbooks, executable as a CoCo plugin
                              (see 7.1 — symlink into ~/.snowflake/cortex/plugins)
 tests/                       Unit tests plus standards-conformance harnesses
-demo/                        Demo runbook, script, query set, preflight check
+demo/                        Demo query set and preflight check
 ```
 
 ### 3.1 The templates are the platform
 
 There is no imperative deployment path. `assets/templates/` contains the
 complete definition of every table, view, procedure, task, policy, function,
-stage, service spec and grant. `build_manifest.yaml` declares which template
+stage, frame-reader function, service spec and grant. `build_manifest.yaml` declares which template
 produces which object and in which phase it belongs.
 
 Deployment is: render the manifest against `config.json`, then execute the
@@ -120,7 +122,8 @@ Object numbering encodes ordering and grouping:
 | `30` | `seg` | Segmentation queue, results, DICOM-SEG writer |
 | `40`–`41` | `deid` | Tag-plane and pixel-plane de-identification |
 | `50`–`51` | `conformance` | Standards conformance matrix and compatibility projections |
-| — | `dicomweb` | Service spec, nginx config, service grants |
+| `06B` | `core` | Frame reader: secure SQL UDTFs that serve pixel bytes to the SAR app under caller's rights |
+| — | `dicomweb` | SPCS alternate path only: service spec, nginx config, service grants |
 | — | `validate` | Invariant checks |
 | — | `teardown` | Complete removal, including everything that bills |
 
@@ -132,7 +135,7 @@ operational runbook with the diagnostic queries inline:
 | Skill | Purpose |
 | --- | --- |
 | `deploy` | Deploy from scratch: render, provision, backfill, validate |
-| `dicomweb-deploy` | Deploy or repair the viewer and gateway service |
+| `dicomweb-deploy` | Deploy or repair the viewer and gateway: SAR serverless (default) or SPCS (alternate) |
 | `pipeline-ops` | Scan, load, replay errors, reconcile deletes, diagnose a stalled backfill |
 | `segment` | Run Vista3D over queued series and control GPU spend |
 | `bench` | Run the ingest benchmark and compute unit economics |
@@ -149,8 +152,15 @@ A complete deployment provisions, in `SNOWDICOM_DB`:
 - **15 procedures**, **5 functions** — ingest, segmentation, DICOM-SEG writing, de-identification
 - **5 stages** — source, prefetch, model, image repo, scratch
 - **3 serverless tasks** — scan, load, reconcile
-- **2 compute pools** — CPU for serving, GPU for inference (created suspended)
-- **1 container service**, 3 containers — gateway, router, OHIF
+- **1 GPU compute pool** for segmentation inference (created suspended)
+
+and in `SNOWDICOM_APP_DB.APP`:
+
+- **1 application service** (SAR, serverless) — OHIF viewer + DICOMweb gateway, scales to zero
+- **3 functions** — the frame reader: one private Python UDTF and two secure SQL wrappers
+
+The SPCS alternate path replaces the application service with a CPU compute
+pool and one container service (router, gateway, prefetch sidecar).
 - **10 policy attachments** — masking, projection, row access
 
 Pixel bytes are never copied into Snowflake-managed storage. The catalog holds
@@ -166,7 +176,7 @@ Correctness claims in this repo are checked rather than asserted.
 | Harness | What it proves |
 | --- | --- |
 | `assets/templates/checks.sql.j2` | 17 invariants over a live deployment: policy attachment, referential integrity, offset consistency, queue state, salt hygiene |
-| `tests/` (73 unit tests) | Header parsing, VR typing, offset arithmetic, gateway response shapes, auth behavior |
+| `tests/` (109 unit tests) | Header parsing, VR typing, offset arithmetic, gateway response shapes, auth behavior |
 | `tests/verify_frame_offsets.py` | Frame offsets resolve to real frame boundaries in the actual files |
 | `tests/conformance_harness.py` | DICOMweb responses against the PS3.18 conformance matrix |
 | `tests/validate_seg_anatomy.py` | Segmented organ volumes fall in physiologic range |
@@ -192,7 +202,21 @@ patients / 6 modalities / 13.96 GiB) on a `MEDIUM` Gen2 warehouse:
 | Credits consumed | ~0.52 |
 | Corpus bytes read | 102.3 MiB (0.716%) |
 | Frame offsets stored | 43 rows for 29,837 instances |
-| Steady-state cost at zero users | Serving pool only; GPU pool provisioned suspended |
+| Steady-state cost at zero users | None for serving on SAR (scales to zero); GPU pool provisioned suspended |
+
+Viewer latency, same series, same non-exempt role, same client, measured back to
+back on both serving paths:
+
+| Metric | SAR serverless (default) | SPCS (alternate) |
+| --- | --- | --- |
+| Single frame, serial p50 | 0.95 s | 1.11 s |
+| 8 parallel requests | 5.7 frames/s | 6.4 frames/s |
+| Series metadata to first frame | 12.2 s | 6.0 s |
+| Idle serving cost | Scales to zero | Web pool bills until suspended |
+
+SAR pays a Python UDTF startup (~4.5 s) on a cold series because it has no stage
+volume; a background series warm-up absorbs it after the first frame. Pick SPCS
+when series-open time matters more than idle cost.
 
 Cost is reported in **credits**, not dollars. Rate information is not available
 from `ORGANIZATION_USAGE` in every account, and a credit figure is verifiable
@@ -220,10 +244,16 @@ snow sql --enable-templating NONE -f /tmp/snowdicom-rendered/00_ACCOUNT_SETUP.sq
 
 # 4. Validate
 snow sql --enable-templating NONE -f /tmp/snowdicom-rendered/CHECKS.sql
+
+# 5. Serve the viewer on Snowflake App Runtime (serverless)
+#    Set build_eai in app.yml to your scoped build integration first.
+snow sql --enable-templating NONE -f /tmp/snowdicom-rendered/06B_FRAME_READER.sql
+(cd assets/dicomweb/gateway && snow app deploy)
 ```
 
 Or drive it through the `deploy` skill, which does the same thing with
-per-phase verification between steps.
+per-phase verification between steps, then `dicomweb-deploy` for the viewer
+(grants, non-exempt-role verification, and the SPCS alternate path).
 
 `--enable-templating NONE` is required: the generated SQL contains `&`
 characters that the CLI would otherwise interpret as client-side variables.
@@ -271,5 +301,5 @@ rather than an oversight:
   governance enforcement, the segmentation loop, and orchestration.
 - **`docs/DATA_MODEL.md`** — entity relationships for the ingest core,
   segmentation, governance, and conformance/cost planes, plus the view layer.
-- **`demo/RUNBOOK.md`** — operator-facing walkthrough with expected values for
-  every query, so a deviation is immediately visible.
+- **`skills/dicomweb-deploy/SKILL.md`** — both serving paths, with the
+  verification steps that catch the silent failure modes.

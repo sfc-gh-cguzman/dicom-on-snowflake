@@ -10,14 +10,20 @@ destructive in the other.
 
 ## "Stop it billing" — reversible, do this first
 
-Nothing is deleted. All data and the ingress URL survive.
+Nothing is deleted. All data and the app URL survive.
 
 ```sql
 CALL SNOWDICOM_DB.IMAGING.SP_SUSPEND_PIPELINE();
-ALTER SERVICE SNOWDICOM_DB.IMAGING.SNOWDICOM_DICOMWEB_SVC SUSPEND;
-ALTER COMPUTE POOL SNOWDICOM_WEB_POOL SUSPEND;
 ALTER COMPUTE POOL SNOWDICOM_GPU_POOL SUSPEND;
 ALTER WAREHOUSE SNOWDICOM_WH SUSPEND;
+
+-- SAR serving path (default). Serverless already scales to zero when idle;
+-- suspend it to stop it resuming on the next request.
+ALTER APPLICATION SERVICE SNOWDICOM_APP_DB.APP.SNOWDICOM_DICOMWEB_APP SUSPEND;
+
+-- SPCS serving path (alternate), if deployed
+ALTER SERVICE SNOWDICOM_DB.IMAGING.SNOWDICOM_DICOMWEB_SVC SUSPEND;
+ALTER COMPUTE POOL SNOWDICOM_WEB_POOL SUSPEND;
 ```
 
 This is almost always what someone actually wants when they say costs are too high
@@ -84,7 +90,9 @@ snow sql -c "$CONN" --enable-templating NONE -f "$WORK/rendered/TEARDOWN.sql"
 ### Order matters
 
 1. Suspend tasks — a running task recreates rows mid-teardown
-2. Suspend and drop the service — a running service holds the compute pool
+2. Drop the serving path: the SAR application service and `SNOWDICOM_APP_DB`
+   (frame reader + artifact repository), and/or the SPCS service, which holds
+   its compute pool
 3. Detach policies — a policy attached to a column blocks its own drop with
    `cannot be dropped/replaced as it is associated with one or more entities`
 4. Drop schema objects
@@ -98,7 +106,9 @@ snow sql -c "$CONN" --enable-templating NONE -f "$WORK/rendered/TEARDOWN.sql"
 Dropping `SNOWDICOM_DB` does **not** remove these, and they are what a "we removed it"
 claim usually gets wrong:
 
-- `SNOWDICOM_WEB_POOL`, `SNOWDICOM_GPU_POOL` — **still billing if not suspended**
+- `SNOWDICOM_APP_DB` — the SAR app, its frame reader and its artifact repository.
+  `DROP APPLICATION SERVICE` alone leaves the package in the repository.
+- `SNOWDICOM_WEB_POOL` (SPCS path), `SNOWDICOM_GPU_POOL` — **still billing if not suspended**
 - `SNOWDICOM_WH`
 - `SNOWDICOM_BUILD_EAI` and its network rule
 - `SNOWDICOM_RADIOLOGIST` role
@@ -111,6 +121,7 @@ because the failure mode is a compute pool that survives and quietly bills for
 weeks.
 
 ```sql
+SHOW APPLICATION SERVICES LIKE 'SNOWDICOM%' IN ACCOUNT;
 SHOW COMPUTE POOLS LIKE 'SNOWDICOM%';
 SHOW WAREHOUSES LIKE 'SNOWDICOM%';
 SHOW DATABASES LIKE 'SNOWDICOM%';
@@ -132,8 +143,9 @@ SHOW IMAGE REPOSITORIES IN ACCOUNT;
 The external stage points at **public IDC data**. Teardown drops the stage
 definition, not the bucket — correct, since it is not ours.
 
-But `SNOWDICOM_PREAD_STG` is an **internal** copy of DICOM files, made because SPCS
-stage volumes mount internal stages only. If a deployment pointed at customer PHI,
+But `SNOWDICOM_PREAD_STG` is an **internal** copy of DICOM files. Both serving paths
+read it: SPCS mounts it as a stage volume (internal stages only), and the SAR
+frame reader opens files on it. If a deployment pointed at customer PHI,
 that internal stage contains PHI and dropping the database drops it. Confirm that is
 intended before running teardown against anything other than open data.
 
@@ -142,7 +154,12 @@ intended before running teardown against anything other than open data.
 Removing the viewer but keeping the catalog and pipeline:
 
 ```sql
-DROP SERVICE SNOWDICOM_DB.IMAGING.SNOWDICOM_DICOMWEB_SVC;
+-- SAR (default)
+DROP APPLICATION SERVICE IF EXISTS SNOWDICOM_APP_DB.APP.SNOWDICOM_DICOMWEB_APP;
+DROP DATABASE IF EXISTS SNOWDICOM_APP_DB;   -- frame reader + artifact repository
+
+-- SPCS (alternate)
+DROP SERVICE IF EXISTS SNOWDICOM_DB.IMAGING.SNOWDICOM_DICOMWEB_SVC;
 ALTER COMPUTE POOL SNOWDICOM_WEB_POOL SUSPEND;
 DROP COMPUTE POOL SNOWDICOM_WEB_POOL;
 ```

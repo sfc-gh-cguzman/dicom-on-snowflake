@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS FRAME_LATENCY_SAMPLE (
     N_FRAMES        NUMBER(38,0),   -- frames per request; batching changes the profile
     BYTES_RETURNED  NUMBER(38,0),
     LATENCY_MS      FLOAT,
-    SERVED_FROM     VARCHAR,        -- 'warm' | 'stage', from X-Snow DICOM-Served-From
+    SERVED_FROM     VARCHAR,        -- 'warm' | 'stage', from X-SnowDICOM-Served-From
     TRANSFER_SYNTAX_UID VARCHAR,
     EXECUTED_AT     TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP()
 )
