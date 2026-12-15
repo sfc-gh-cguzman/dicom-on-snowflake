@@ -20,6 +20,10 @@
 -- database). They always read the catalog in {{ '{{ db }}.{{ schema }}' }}.
 {%- set fn = cfg.get('frame_reader_db', db) ~ '.' ~ cfg.get('frame_reader_schema', schema) %}
 
+-- Idempotent, so 06B runs in core on a fresh account before the app exists.
+CREATE DATABASE IF NOT EXISTS {{ cfg.get('frame_reader_db', db) }};
+CREATE SCHEMA IF NOT EXISTS {{ fn }};
+
 CREATE OR REPLACE FUNCTION {{ fn }}.SNOWDICOM_READ_RANGES_INNER(URL VARCHAR, RANGES ARRAY)
 RETURNS TABLE (IDX NUMBER, PAYLOAD BINARY)
 LANGUAGE PYTHON

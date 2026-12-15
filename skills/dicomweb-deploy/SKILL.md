@@ -49,8 +49,9 @@ containers to build, no sidecar and no stage volume.
    snow app setup --dry-run -c "$CONN"
    ```
 3. A **scoped** build EAI with egress to `pypi.org`, `files.pythonhosted.org` and
-   `registry.npmjs.org` (the builder runs `uv pip install` and `npm ci`). Set
-   `build_eai:` in `app.yml` to its name. Never use an allow-all EAI, and never
+   `registry.npmjs.org` (the builder runs `uv pip install` and `npm ci`).
+   `SNOWDICOM_BUILD_EAI` from the account phase is exactly that, and `app.yml`
+   names it. Never use an allow-all EAI, and never
    attach it to the running app: `external_access_integrations` on the app stays
    empty.
 4. The app database and schema (kept apart from the catalog so the app can be
@@ -81,6 +82,19 @@ secure wrappers `SNOWDICOM_READ_FRAMES` / `SNOWDICOM_READ_SERIES`, and grants:
 
 The owner role must also own (or hold CALLER grants on) the catalog objects the
 gateway queries as the caller. With `owner_role` owning `SNOWDICOM_DB` this holds.
+
+Then the governance boundary, which both paths need: the row access policy
+`STUDY_SCOPE_POLICY` on `DICOM_INSTANCE`, the `USER_STUDY_SCOPE` table, the
+radiologist's SELECT grants and the CALLER grants on the catalog. Without it the
+scope `INSERT` in step 3 fails because the table does not exist.
+
+```bash
+uv run --with jinja2 --with pyyaml python "$PLUGIN_DIR/assets/renderer/render.py" \
+  --manifest "$PLUGIN_DIR/assets/build_manifest.yaml" \
+  --templates "$PLUGIN_DIR/assets/templates" \
+  --config "$CONFIG" --out "$WORK/rendered" --only DICOMWEB_GRANTS
+snow sql -c "$CONN" --enable-templating NONE -f "$WORK/rendered/DICOMWEB_GRANTS.sql"
+```
 
 ## 2. Deploy
 

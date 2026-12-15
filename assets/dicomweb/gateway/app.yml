@@ -9,7 +9,7 @@ schema: APP
 query_warehouse: SNOWDICOM_WH
 # Your account's build EAI: network egress to pypi.org, files.pythonhosted.org
 # and registry.npmjs.org. `snow app setup --dry-run` shows what resolves.
-build_eai: PYPI_ACCESS_EAI
+build_eai: SNOWDICOM_BUILD_EAI
 runtime: python
 compute_resource: SERVERLESS
 label: Snow DICOM
